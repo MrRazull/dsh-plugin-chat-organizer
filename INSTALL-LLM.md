@@ -16,7 +16,7 @@ INSTALL-LLM.md». Агенту нужны права на запуск кома�
 ## Выполни по порядку
 
 1. **Проверь окружение.** `dsh -V` (ожидается 0.1.5-rc.1 или rc.2), `node --version` (20+),
-   `pnpm --version` (если нет — `npm i -g pnpm@9`). Если версия DSH другая — остановись
+   `pnpm --version` (если нет — `npm i -g pnpm@10`). Если версия DSH другая — остановись
    и спроси пользователя: совместимость не проверена.
 
 2. **Разверни исходники** (если у пользователя не готовый .tgz):
@@ -26,6 +26,8 @@ INSTALL-LLM.md». Агенту нужны права на запуск кома�
 
 3. **Скопируй .tgz** в `~/.dsh/packages/`. Если путь исходников содержит пробелы/`+`,
    это критично: устанавливай только из `~/.dsh/packages`.
+
+
 
 4. **Резервные копии** перед изменением рабочего профиля:
    `settings.yaml` и `profiles/<profile>/cordis.patch.yml` — копия с суффиксом `.backup-<date>`.
@@ -62,7 +64,8 @@ dsh plugin --profile <profile> remove -w dsh-plugin-chat-organizer
 ```
 
 Верни бэкапы `settings.yaml` / `cordis.patch.yml`, если они менялись. Данные
-плагина: `~/.dsh/plugins/dsh-plugin-chat-organizer/state.json` (можно удалить).
+плагина — только запись `dsh-plugin-chat-organizer.state.v1` в localStorage
+браузера; отдельных файлов данных на диске плагин не создаёт.
 
 ## Типичные ошибки
 
@@ -70,4 +73,4 @@ dsh plugin --profile <profile> remove -w dsh-plugin-chat-organizer
 - `EADDRINUSE` — DSH уже запущен; тест на другом порту: `--port 3099`.
 - «loaded without registering via ModuleLoader» — не пересобран `lib/client.js`:
   запуск `npm run build:client` и полная перезагрузка страницы.
-- pnpm не найден — `npm i -g pnpm@9`.
+- pnpm не найден — `npm i -g pnpm@10` (semver для rc-версий DSH).

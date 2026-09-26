@@ -1,4 +1,5 @@
 // Чистые функции группировки и сортировки. Без React и ctx — тестируются node --test.
+// Инлайнятся в клиентский бандл (scripts/build-client.mjs) — единая реализация.
 
 export const PRIORITY_LEVELS = { pinned: 2, high: 1, normal: 0 };
 const PRIORITY_ORDER_LIST = ['pinned', 'high', 'normal'];
@@ -45,7 +46,7 @@ export function priorityOf(sessionId, priorities) {
 }
 
 // Главная функция: список сессий + карта приоритетов → группы.
-// Возвращает [{ key, priority, label, dateLabel, dateKey, sessions }] —
+// Возвращает [{ key, priority, label, dateKey, sessions }] —
 // сначала по приоритету (pinned→high→normal), внутри — по дате (сегодня→ранее),
 // внутри дат — по свежести (updatedAt desc).
 export function buildPriorityGroups(sessions, priorities, now = Date.now()) {
@@ -59,12 +60,13 @@ export function buildPriorityGroups(sessions, priorities, now = Date.now()) {
     priority: priorityOf(session.id, priorities),
     isTemp: !!session.isTemp,
   }));
+  const bounds = dayBounds(now);
   const groups = [];
   for (const priority of PRIORITY_ORDER_LIST) {
     const byPriority = rows.filter((row) => row.priority === priority);
     if (byPriority.length === 0) continue;
     const byDate = { today: [], yesterday: [], week: [], earlier: [] };
-    for (const row of byPriority) byDate[dateBucketOf(row.updatedAt, now)].push(row);
+    for (const row of byPriority) byDate[dateBucketOf(row.updatedAt, now, bounds)].push(row);
     for (const dateKey of ['today', 'yesterday', 'week', 'earlier']) {
       const list = byDate[dateKey];
       if (list.length === 0) continue;
@@ -75,7 +77,7 @@ export function buildPriorityGroups(sessions, priorities, now = Date.now()) {
         dateKey,
         label: priority === 'normal'
           ? DATE_GROUP_LABELS[dateKey]
-          : `${DATE_GROUP_LABELS[dateKey]} · ${priorityLabel(priority)}`,
+          : `${DATE_GROUP_LABELS[dateKey]} · ${priority === 'pinned' ? 'Pinned' : 'High'}`,
         sessions: list,
       });
     }
@@ -83,16 +85,27 @@ export function buildPriorityGroups(sessions, priorities, now = Date.now()) {
   return groups;
 }
 
-export function priorityLabel(priority) {
-  if (priority === 'pinned') return 'Pinned';
-  if (priority === 'high') return 'High';
-  return '';
+// Детектор temp-чата: cwd под дефолтным корнем (/dsh-temp-chats/) или под
+// кастомным resolvedRoot (который сервер резолвит и отдаёт клиенту).
+export function isTempCwd(cwd, resolvedRoot) {
+  if (typeof cwd !== 'string' || !cwd) return false;
+  const normalized = cwd.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  // Дефолтный корень — <os.tmpdir()>/dsh-temp-chats; путь системного tmp
+  // заранее неизвестен, поэтому детектим собственный сегмент папки.
+  if (/(^|\/)dsh-temp-chats(\/|$)/.test(normalized)) return true;
+  const root = typeof resolvedRoot === 'string' && resolvedRoot.trim()
+    ? resolvedRoot.trim().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+    : '';
+  if (!root) return false;
+  return normalized === root || normalized.startsWith(`${root}/`);
 }
 
-// Сравнение названий для сортировки групп.
-export function sliceTempRoot(cwd) {
-  // Определяем temp-чат по cwd: %TEMP%\dsh-temp-chats или пользовательский tempRoot.
-  if (typeof cwd !== 'string' || !cwd) return false;
-  const normalized = cwd.replace(/\\/g, '/').toLowerCase();
-  return normalized.includes('/dsh-temp-chats/');
+// Валидация пользовательского temp-корня (клиент/сервер): только абсолютный
+// путь без %-переменных. Иначе — fallback (системный temp).
+export function validAbsoluteTempRoot(configured, fallbackRoot) {
+  if (typeof configured !== 'string') return fallbackRoot;
+  const trimmed = configured.trim();
+  if (!trimmed || trimmed.includes('%')) return fallbackRoot;
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\')) return trimmed;
+  return fallbackRoot;
 }

@@ -16,18 +16,35 @@ const STATE_KEY = 'dsh-plugin-chat-organizer.state.v1';
 function loadLocalState() {
   try {
     const raw = window.localStorage.getItem(STATE_KEY);
-    if (!raw) return { priorities: {}, tempMarks: {}, priorityOrder: false, warnOnCreate: true, tempRoot: '' };
+    if (!raw) return defaultLocalState();
     const parsed = JSON.parse(raw);
     return {
       priorities: isRecord(parsed.priorities) ? parsed.priorities : {},
       tempMarks: isRecord(parsed.tempMarks) ? parsed.tempMarks : {},
       priorityOrder: !!parsed.priorityOrder,
       warnOnCreate: parsed.warnOnCreate !== false,
-      tempRoot: typeof parsed.tempRoot === 'string' ? parsed.tempRoot : '',
+      // tempRootResolved — производное серверных настроек, сюда НЕ пишем ręками:
+      // единственный источник — syncFromSettings (resolvedTempRoot с сервера).
+      tempRootResolved: typeof parsed.tempRootResolved === 'string' ? parsed.tempRootResolved : '',
+      // Гейты из серверной секции (tempChat.enabled / sorting.enabled).
+      tempEnabled: parsed.tempEnabled !== false,
+      sortingEnabled: parsed.sortingEnabled !== false,
     };
   } catch {
-    return { priorities: {}, tempMarks: {}, priorityOrder: false, warnOnCreate: true, tempRoot: '' };
+    return defaultLocalState();
   }
+}
+
+function defaultLocalState() {
+  return {
+    priorities: {},
+    tempMarks: {},
+    priorityOrder: false,
+    warnOnCreate: true,
+    tempRootResolved: '',
+    tempEnabled: true,
+    sortingEnabled: true,
+  };
 }
 
 function isRecord(value) {
@@ -69,12 +86,6 @@ export function setPriority(sessionId, level) {
   store.set({ priorities });
 }
 
-export function markTemp(sessionId, tempPath) {
-  const tempMarks = { ...store.get().tempMarks };
-  tempMarks[sessionId] = { tempPath, createdAt: Date.now() };
-  store.set({ tempMarks });
-}
-
 export function useStore() {
   return React.useSyncExternalStore(
     (listener) => store.subscribe(listener),
@@ -94,87 +105,192 @@ export function useSessions(sessions) {
   return list;
 }
 
-// ---------- Компоненты ----------
-
-function tempDirFor(id, tempRoot) {
-  const base = tempRoot && tempRoot.trim()
-    ? tempRoot.trim()
-    : `${(window.os?.tmpdir?.() ?? '')}`; // вычисляется ниже через rpc-запрос; fallback — план ниже
+export function useWorkspaces(workspaces) {
+  return React.useSyncExternalStore(
+    (listener) => workspaces.list.subscribe(listener),
+    () => workspaces.list.getSnapshot(),
+    () => workspaces.list.getSnapshot(),
+  );
 }
 
+// ---------- Компоненты ----------
+
+// Общий видимый статус temp-чата: потребляется кнопкой в футере сайдбара и
+// работает одинаково для кнопки и команды /temp (в отличие от console.warn).
+const statusStore = createStore({ text: '', at: 0 });
+
+function publishStatus(text) {
+  statusStore.set({ text: String(text), at: Date.now() });
+}
+
+function useStatus() {
+  return React.useSyncExternalStore(
+    (listener) => statusStore.subscribe(listener),
+    () => statusStore.get(),
+    () => statusStore.get(),
+  );
+}
+
+// Мьютекс: два быстрых вызова (кнопка + /temp) не должны плодить чаты.
+let tempChatInFlight = false;
+
 // Создание temp-чата. Сервер сам создаёт директорию cwd (mkdir recursive).
-export async function createTempChat(sessions, notify) {
+export async function createTempChat(sessions) {
+  const state = store.get();
+  if (tempChatInFlight) return undefined;
+  if (state.tempEnabled === false) {
+    publishStatus('Temp-чаты выключены в настройках (Settings → Чаты).');
+    return undefined;
+  }
+  tempChatInFlight = true;
   try {
+    const root = envTempDir();
+    if (root === undefined) {
+      publishStatus('Настройки плагина ещё не загрузились (tempRoot). Повторите через пару секунд.');
+      return undefined;
+    }
     const id = window.crypto?.randomUUID?.()
       ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    // %TEMP%/dsh-temp-chats/<id>: пустая папка в системном temp —
-    // агент работает в песочнице ОС-темпа, ничего пользовательского не трогаем.
-    const cwd = [envTempDir(), id].join('/');
+    // <tempRoot>/<id>: пустая папка в системном temp — агент работает в
+    // песочнице ОС-темпа, ничего пользовательского не трогаем.
+    const cwd = [root, id].join('/');
     const sessionId = await sessions.create({ cwd });
     markTemp(sessionId, cwd);
     sessions.open(sessionId);
-    if (notify) notify('info', 'Создан temp-чат без папки проекта. Рабочая директория — временная папка; файлы в ней могут очиститься системой.');
+    publishStatus(store.get().warnOnCreate
+      ? 'Создан temp-чат 🕒 cwd — временная папка; ОС может удалить файлы. Не храните там ценное.'
+      : 'Создан temp-чат (временная папка).');
     return sessionId;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (notify) notify('error', `Не удалось создать temp-чат: ${message}`);
+    publishStatus(`Не удалось создать temp-чат: ${message}`);
     return undefined;
+  } finally {
+    tempChatInFlight = false;
   }
 }
 
 function envTempDir() {
-  // tempRoot сюда кладёт settingsBackend: сервер уже подставил os.tmpdir()
-  // для пустого значения. Fallback '%TEMP%/dsh-temp-chats' работает только
-  // если сервер меж тем научился резолвить %-переменные; на практике
-  // settings-подписка успевает раньше первого клика по кнопке.
-  const configured = store.get().tempRoot;
-  if (configured && configured.trim()) return configured.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  return '%TEMP%/dsh-temp-chats';
+  // Единственный источник — resolvedTempRoot из серверного settings-снапшота
+  // (syncFromSettings). Пользовательский драфт сюда попасть не может.
+  const resolved = store.get().tempRootResolved;
+  if (resolved && resolved.trim()) return resolved.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return undefined; // settings ещё не пришли — создать temp-чат честно нельзя
+}
+
+function markTemp(sessionId, tempPath) {
+  const tempMarks = { ...store.get().tempMarks };
+  tempMarks[sessionId] = { tempPath, createdAt: Date.now() };
+  store.set({ tempMarks });
 }
 
 function TempChatButton({ sessions }) {
   const [pending, setPending] = React.useState(false);
-  return React.createElement('button', {
-    type: 'button',
-    title: 'Новый чат без папки проекта (temp)',
-    disabled: pending,
-    style: {
-      padding: '6px 12px',
-      borderRadius: 8,
-      border: '1px solid var(--dsw-border, rgba(127,127,127,.35))',
-      color: 'inherit',
-      background: 'var(--dsw-surface, rgba(127,127,127,.08))',
-      cursor: pending ? 'wait' : 'pointer',
-      whiteSpace: 'nowrap',
+  const status = useStatus();
+  const state = useStore();
+  if (state.tempEnabled === false) return null;
+  // Последнее сообщение temp-чата видно рядом с кнопкой (не только в консоли).
+  const recentStatus = status.text
+    ? React.createElement('span', {
+      style: {
+        fontSize: 11, opacity: .85, maxWidth: 230,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      },
+      title: status.text,
     },
-    onClick: async () => {
-      setPending(true);
-      try {
-        await createTempChat(sessions);
-      } finally {
-        setPending(false);
-      }
-    },
-  }, pending ? 'Создаю…' : '+ Temp-чат');
+      status.text,
+      React.createElement('button', {
+        type: 'button',
+        title: 'Скрыть сообщение',
+        onClick: () => statusStore.set({ text: '', at: Date.now() }),
+        style: {
+          border: 'none', background: 'transparent', color: 'inherit',
+          cursor: 'pointer', padding: '0 4px', fontSize: 12,
+        },
+      }, '✕'),
+    )
+    : null;
+  return React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+    React.createElement('button', {
+      type: 'button',
+      title: 'Новый чат без папки проекта (temp cwd)',
+      disabled: pending,
+      style: {
+        padding: '6px 12px',
+        borderRadius: 8,
+        border: '1px solid var(--dsw-border, rgba(127,127,127,.35))',
+        color: 'inherit',
+        background: 'var(--dsw-surface, rgba(127,127,127,.08))',
+        cursor: pending ? 'wait' : 'pointer',
+        whiteSpace: 'nowrap',
+      },
+      onClick: async () => {
+        setPending(true);
+        try {
+          await createTempChat(sessions);
+        } finally {
+          setPending(false);
+        }
+      },
+    }, pending ? 'Создаю…' : '+ Temp-чат'),
+    recentStatus,
+  );
 }
 
-// Контекстное меню приоритета — маленький абсолютный popup.
-function PriorityMenu({ sessionId, current, onPick, onClose, pos }) {
+// Контекстное меню приоритета — маленький абсолютный popup. Помимо уровней
+// приоритета содержит действия приоритетного режима: переименовать, fork,
+// архивировать — чтобы их не терялось при включённой сортировке.
+function PriorityMenu({ sessionId, current, onPick, onAction, onClose, pos, title }) {
   const ref = React.useRef(null);
+  const [renaming, setRenaming] = React.useState(false);
+  const [renameDraft, setRenameDraft] = React.useState(title ?? '');
+  const [menuError, setMenuError] = React.useState('');
   React.useEffect(() => {
+    const close = () => onClose?.();
     const onDoc = (event) => {
-      if (ref.current && !ref.current.contains(event.target)) onPick(undefined);
+      if (ref.current && !ref.current.contains(event.target)) close();
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') close();
     };
     document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
   }, []);
   const items = [['pinned', '📌 Pinned'], ['high', '⬆ High'], ['normal', 'Обычный']];
+  const actions = [
+    ['rename', '✏️ Переименовать'],
+    ['fork', '⑂ Дублировать'],
+    ['archive', '🗂 В архив'],
+  ];
+  const run = (kind) => {
+    if (kind === 'rename') {
+      setRenaming(true);
+      setMenuError('');
+      return;
+    }
+    onAction?.(kind);
+    onClose?.();
+  };
+  const commitRename = () => {
+    const next = renameDraft.trim();
+    if (!next) return;
+    onAction?.('rename', next);
+    setRenaming(false);
+    onClose?.();
+  };
+  // Не даём меню уйти за край экрана.
+  const clampedLeft = Math.min(Math.max(pos?.x ?? 100, 4), Math.max(window.innerWidth - 190, 4));
+  const clampedTop = Math.min(Math.max(pos?.y ?? 100, 4), Math.max(window.innerHeight - 260, 4));
   return React.createElement('div', {
     ref,
     style: {
       position: 'fixed',
-      left: pos?.x ?? 100,
-      top: pos?.y ?? 100,
+      left: clampedLeft,
+      top: clampedTop,
       zIndex: 1000,
       display: 'grid',
       background: 'var(--dsw-alias-button-elevated-fill, #fff)',
@@ -183,29 +299,72 @@ function PriorityMenu({ sessionId, current, onPick, onClose, pos }) {
       borderRadius: 10,
       padding: 4,
       gap: 2,
-      minWidth: 160,
+      minWidth: 170,
       boxShadow: '0 4px 16px rgba(0,0,0,.2)',
     },
-  }, items.map(([level, label]) => React.createElement('button', {
-    key: level,
-    type: 'button',
-    onClick: () => onPick(level),
-    style: {
-      textAlign: 'left',
-      padding: '6px 10px',
-      border: 'none',
-      borderRadius: 6,
-      background: current === level ? 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.15))' : 'transparent',
-      color: 'inherit',
-      cursor: 'pointer',
-      fontWeight: current === level ? 600 : 400,
-    },
-  }, label)));
+  },
+    renaming && React.createElement('div', { style: { display: 'grid', gap: 4, padding: 4 } },
+      React.createElement('input', {
+        autoFocus: true,
+        type: 'text',
+        value: renameDraft,
+        onChange: (event) => setRenameDraft(event.target.value),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter') commitRename();
+          if (event.key === 'Escape') setRenaming(false);
+        },
+        style: {
+          padding: '6px 8px', borderRadius: 6,
+          border: '1px solid var(--dsw-border, rgba(127,127,127,.35))',
+          color: 'inherit', background: 'var(--dsw-input-background, transparent)',
+        },
+      }),
+      React.createElement('small', { style: { opacity: .7 } }, menuError || 'Enter — сохранить'),
+    ),
+    !renaming && React.createElement(React.Fragment, null,
+      items.map(([level, label]) => React.createElement('button', {
+        key: level,
+        type: 'button',
+        onClick: () => { onPick(level); onClose?.(); },
+        style: {
+          textAlign: 'left',
+          padding: '6px 10px',
+          border: 'none',
+          borderRadius: 6,
+          background: current === level ? 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.15))' : 'transparent',
+          color: 'inherit',
+          cursor: 'pointer',
+          fontWeight: current === level ? 600 : 400,
+        },
+      }, label)),
+      React.createElement('div', { style: { height: 1, background: 'var(--dsw-border, rgba(127,127,127,.25))', margin: '4px 6px' } }),
+      actions.map(([kind, label]) => React.createElement('button', {
+        key: kind,
+        type: 'button',
+        onClick: () => run(kind),
+        style: {
+          textAlign: 'left',
+          padding: '6px 10px',
+          border: 'none',
+          borderRadius: 6,
+          background: 'transparent',
+          color: 'inherit',
+          cursor: 'pointer',
+          fontWeight: 400,
+        },
+      }, label)),
+    ),
+  );
 }
 
 // Строка чата в приоритетном браузере.
 function SessionRow({ row, current, onOpen, onMenu }) {
   const selected = row.id === current;
+  const titleParts = [
+    row.title || (row.blank ? 'Новый чат' : row.id),
+    row.isTemp ? '· temp-чат (временная папка)' : '',
+    '· правый клик — приоритет и действия',
+  ].filter(Boolean).join(' ');
   return React.createElement('div', {
     role: 'treeitem',
     style: {
@@ -225,11 +384,18 @@ function SessionRow({ row, current, onOpen, onMenu }) {
       event.stopPropagation();
       onMenu(event, row);
     },
-    title: row.title || row.id,
+    title: titleParts,
   },
+    React.createElement('span', {
+      title: row.running ? 'Агент выполняется' : undefined,
+      style: {
+        width: 7, height: 7, borderRadius: '50%', flex: '0 0 auto',
+        background: row.running ? 'var(--dsw-alias-state-business-primary, #3fbf6e)' : 'transparent',
+      },
+    }),
     React.createElement('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14 } },
       row.priority === 'pinned' ? '📌 ' : row.priority === 'high' ? '⬆ ' : '',
-      row.isTemp ? '🌡 ' : '',
+      row.isTemp ? '🕒 ' : '',
       row.title || (row.blank ? 'Новый чат' : row.id)),
   );
 }
@@ -238,13 +404,31 @@ function SessionRow({ row, current, onOpen, onMenu }) {
 export function PriorityBrowser({ sessions, workspaces }) {
   const state = useStore();
   const list = useSessions(sessions);
+  const wsSnapshot = useWorkspaces(workspaces); // архивация отражается live
   const [menu, setMenu] = React.useState(null); // { row, x, y }
+  const [query, setQuery] = React.useState('');
+
+  // Гигиена tempMarks: держим только метки живых сессий + 7 дней запаса,
+  // чтобы localStorage не рос бесконечно и квота не умирала молча.
+  React.useEffect(() => {
+    const marks = store.get().tempMarks;
+    const cutoff = Date.now() - 7 * 86400000;
+    const alive = new Set(Object.keys(list.byId ?? {}));
+    const next = {};
+    let changed = false;
+    for (const [id, mark] of Object.entries(marks)) {
+      if (alive.has(id) || (mark.createdAt ?? 0) >= cutoff) next[id] = mark;
+      else changed = true;
+    }
+    if (changed) store.set({ tempMarks: next });
+  }, [list]);
 
   const groups = React.useMemo(() => {
-    const snapshot = list;
-    const archived = new Set(workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? []);
-    const rows = Object.values(snapshot.byId ?? {})
-      .filter((s) => !archived.has(s.id) && !s.parentId)
+    const archived = new Set(wsSnapshot?.archivedSessionIds ?? []);
+    const q = query.trim().toLowerCase();
+    const rows = Object.values(list.byId ?? {})
+      // blank-сессии не показываем (как штатный список), кроме текущей.
+      .filter((s) => !archived.has(s.id) && !s.parentId && (!s.blank || s.id === list.current))
       .map((s) => ({
         id: s.id,
         title: s.title ?? s.displayTitle ?? '',
@@ -253,9 +437,29 @@ export function PriorityBrowser({ sessions, workspaces }) {
         blank: !!s.blank,
         completed: !!s.completed,
         isTemp: isTempSession(s),
-      }));
-    return buildPriorityGroupsClient(rows, state.priorities);
-  }, [list, state.priorities]);
+      }))
+      .filter((row) => !q || `${row.title} ${row.id}`.toLowerCase().includes(q));
+    return buildPriorityGroups(rows, state.priorities);
+  }, [list, wsSnapshot, state.priorities, query]);
+
+  // Действия контекстного меню — те же API, что у штатного браузера.
+  const runMenuAction = async (kind, payload) => {
+    const target = menu?.row;
+    if (!target) return;
+    try {
+      if (kind === 'archive') {
+        await workspaces.archiveSession(target.id);
+      } else if (kind === 'rename') {
+        await sessions.binding(target.id)?.session?.rename?.(payload);
+      } else if (kind === 'fork') {
+        const childId = await sessions.fork({ sessionId: target.id, increaseTitle: true });
+        if (childId) sessions.open(childId);
+      }
+    } catch (error) {
+      console.warn('chat-organizer action failed:', kind, error);
+      alert(`chat-organizer: действие «${kind}» не удалось: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
   return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: '0 8px' } },
     // Компактный переключатель над списком: выключение возвращает штатный браузер.
@@ -269,10 +473,25 @@ export function PriorityBrowser({ sessions, workspaces }) {
       React.createElement('input', {
         type: 'checkbox',
         checked: state.priorityOrder,
-        title: 'Выключите, чтобы вернуть обычный список чатов DSH',
+        disabled: state.sortingEnabled === false,
+        title: state.sortingEnabled === false
+          ? 'Сортировка выключена в Settings → Чаты'
+          : 'Включите/выключите сортировку «по приоритету»',
         onChange: (event) => store.set({ priorityOrder: event.target.checked }),
       }),
       'Сортировка «по приоритету»'),
+    // Локальный фильтр по названию (паритет со штатным поиском по названиям).
+    React.createElement('input', {
+      type: 'search',
+      placeholder: 'Фильтр по названию…',
+      value: query,
+      onChange: (event) => setQuery(event.target.value),
+      style: {
+        margin: '4px 4px 8px', padding: '5px 10px', borderRadius: 8, fontSize: 12,
+        border: '1px solid var(--dsw-border, rgba(127,127,127,.35))',
+        color: 'inherit', background: 'var(--dsw-input-background, transparent)',
+      },
+    }),
     groups.length === 0 && React.createElement('div', {
       style: { padding: '16px 12px', fontSize: 13, opacity: .7 },
     }, 'Нет чатов для отображения.'),
@@ -294,10 +513,13 @@ export function PriorityBrowser({ sessions, workspaces }) {
     menu && React.createElement(PriorityMenu, {
       sessionId: menu.row.id,
       current: menu.row.priority,
+      title: menu.row.title,
       onClose: () => setMenu(null),
       onPick: (level) => {
         if (level !== undefined) setPriority(menu.row.id, level);
-        setMenu(null);
+      },
+      onAction: (kind, payload) => {
+        void runMenuAction(kind, payload);
       },
       pos: { x: menu.x, y: menu.y },
     }),
@@ -305,62 +527,25 @@ export function PriorityBrowser({ sessions, workspaces }) {
 }
 
 function isTempSession(sessionSummary) {
-  const cwd = sessionSummary?.cwd ?? store.get().tempMarks[sessionSummary?.id]?.tempPath;
-  return cwd !== undefined && String(cwd).replace(/\\/g, '/').toLowerCase().includes('/dsh-temp-chats/')
-    || store.get().tempMarks[sessionSummary?.id] !== undefined;
-}
-
-function buildPriorityGroupsClient(rows, priorities) {
-  // Дублируем логику purity.buildPriorityGroups, но без импорта (клиентский
-  // бандл — единый файл). См. src/purity.js: формулы совпадают.
-  const PRIORITY_LEVELS = { pinned: 2, high: 1, normal: 0 };
-  const nowMs = Date.now();
-  const d = new Date(nowMs);
-  d.setHours(0, 0, 0, 0);
-  const todayStart = d.getTime();
-  const yesterdayStart = todayStart - 86400000;
-  const weekStart = todayStart - ((d.getDay() + 6) % 7) * 86400000;
-  const out = [];
-  for (const priority of ['pinned', 'high', 'normal']) {
-    const withPriority = rows.map((row) => {
-      const entry = priorities[row.id];
-      const level = entry?.level ?? (entry && typeof entry.priority === 'number' ? (entry.priority === 2 ? 'pinned' : entry.priority === 1 ? 'high' : 'normal') : 'normal');
-      return { ...row, priority: PRIORITY_LEVELS[level] !== undefined ? level : 'normal' };
-    }).filter((row) => row.priority === priority);
-    if (withPriority.length === 0) continue;
-    const byDate = { today: [], yesterday: [], week: [], earlier: [] };
-    for (const row of withPriority) {
-      const t = Number.isFinite(row.updatedAt) ? row.updatedAt : 0;
-      const bucket = t >= todayStart ? 'today' : t >= yesterdayStart ? 'yesterday' : t >= weekStart ? 'week' : 'earlier';
-      byDate[bucket].push(row);
-    }
-    const LABELS = { today: 'Сегодня', yesterday: 'Вчера', week: 'На этой неделе', earlier: 'Ранее' };
-    const TAGS = { pinned: 'Рinned', high: 'High', normal: '' };
-    for (const dateKey of ['today', 'yesterday', 'week', 'earlier']) {
-      const list2 = byDate[dateKey];
-      if (!list2.length) continue;
-      list2.sort((a, b) => (b.updatedAt - a.updatedAt) || (a.id < b.id ? -1 : 1));
-      out.push({
-        key: `${priority}:${dateKey}`,
-        priority,
-        dateKey,
-        label: priority === 'normal' ? LABELS[dateKey] : `${LABELS[dateKey]} · ${priority === 'pinned' ? 'Pinned' : 'High'}`,
-        sessions: list2,
-      });
-    }
-  }
-  return out;
+  // temp-чат определяется cwd (резолвнутый root — включая кастомный) или
+  // локальной меткой (другой браузер/сброс кэша = без метки, это осознанно).
+  const state = store.get();
+  return isTempCwd(sessionSummary?.cwd, state.tempRootResolved)
+    || state.tempMarks[sessionSummary?.id] !== undefined;
 }
 
 // Серверные настройки → локальный стор. Сервер резолвит %TEMP% и отдаёт
-// готовый абсолютный tempRoot в значении settings-секции.
+// готовый абсолютный tempRoot (resolvedTempRoot) в значении settings-секции.
+// Подписка живёт всё время работы плагина и корректно отписывается при unload;
+// переход unavailable → ready обновляет значения безо всякого поллинга.
 function settingsBackend(ctx) {
   ctx.inject(['settingsScope'], (scope) => {
     try {
       const settings = scope.settingsScope.bind({ namespace: SETTINGS_NAMESPACE });
-      settings.subscribe?.(() => syncFromSettings(settings));
-      // Если subscribe unavailable — тянем разово при старте.
-      syncFromSettings(settings);
+      const sync = () => syncFromSettings(settings);
+      const off = settings.subscribe?.(sync);
+      sync();
+      scope.effect(() => () => { off?.(); }, 'chat-organizer: settings sync');
     } catch (error) {
       console.warn('chat-organizer: settings bind failed:', error);
     }
@@ -372,11 +557,15 @@ function syncFromSettings(settings) {
     const snapshot = settings.getSnapshot?.();
     if (snapshot?.status !== 'ready') return;
     const tempChat = snapshot.value?.tempChat;
+    const sorting = snapshot.value?.sorting;
     if (typeof tempChat?.resolvedTempRoot === 'string' && tempChat.resolvedTempRoot.trim()) {
-      store.set({ tempRoot: tempChat.resolvedTempRoot });
+      store.set({ tempRootResolved: tempChat.resolvedTempRoot });
     }
     if (typeof tempChat?.enabled === 'boolean') {
       store.set({ tempEnabled: tempChat.enabled });
+    }
+    if (typeof sorting?.enabled === 'boolean') {
+      store.set({ sortingEnabled: sorting.enabled });
     }
   } catch (error) {
     console.warn('chat-organizer: settings sync failed:', error);
@@ -399,13 +588,13 @@ export function apply(ctx) {
     }
   });
 
-  // 2. Команда /temp.
+  // 2. Команда /temp. available учитывает серверный гейт tempChat.enabled.
   ctx.inject(['commandUi', 'sessions'], (scope) => {
     try {
       scope.effect(() => scope.commandUi.register({
         name: 'temp',
         description: () => 'Создать чат без папки проекта (temp cwd)',
-        available: () => true,
+        available: () => store.get().tempEnabled !== false,
         ui: {
           kind: 'action',
           run: () => {
@@ -444,7 +633,7 @@ export function apply(ctx) {
         }));
       let dispose = undefined;
       const sync = () => {
-        const enabled = store.get().priorityOrder;
+        const enabled = store.get().priorityOrder && store.get().sortingEnabled !== false;
         if (enabled && dispose === undefined) dispose = mountBrowser();
         if (!enabled && dispose !== undefined) {
           dispose();
@@ -479,9 +668,9 @@ export function apply(ctx) {
   });
 }
 
-// Ниже браузер всегда сверху содержит компактный переключатель режима,
-// чтобы включить/выключить приоритетную сортировку в один клик прямо в сайдбаре.
-
+// Settings → Чаты. Локальные (браузерные) prefs — в localStorage через store;
+// tempRoot — серверная настройка: черновик редактируется отдельно и
+// сохраняется через settings.mutate; фактический резолвнутый путь — превью.
 function OrganizerSettings({ settings }) {
   const snapshot = React.useSyncExternalStore(
     (listener) => settings.subscribe(listener),
@@ -489,36 +678,67 @@ function OrganizerSettings({ settings }) {
     () => settings.getSnapshot(),
   );
   const state = useStore();
+  const serverValue = snapshot.status === 'ready' ? snapshot.value?.tempChat?.tempRoot : undefined;
+  const resolved = snapshot.status === 'ready' ? snapshot.value?.tempChat?.resolvedTempRoot : undefined;
+  const [draft, setDraft] = React.useState(undefined); // undefined = не редактировали
+  const [saveStatus, setSaveStatus] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const draftValue = draft ?? serverValue ?? '';
 
-  const change = (path, value) => {
-    if (path === 'priorityOrder') store.set({ priorityOrder: value });
-    if (path === 'warnOnCreate') store.set({ warnOnCreate: value });
-    if (path === 'tempRoot') store.set({ tempRoot: value });
+  const saveTempRoot = async () => {
+    if (snapshot.status !== 'ready' || !snapshot.writable || busy) return;
+    setBusy(true);
+    setSaveStatus('Сохранение…');
+    try {
+      await settings.mutate([{ op: 'set', path: ['tempChat', 'tempRoot'], value: draftValue.trim() }], snapshot.revision);
+      setDraft(undefined);
+      setSaveStatus('Сохранено. Новый корень применится к следующим temp-чатам.');
+    } catch (error) {
+      setSaveStatus(`Не удалось сохранить: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return React.createElement('div', { style: { display: 'grid', gap: 16, maxWidth: 760, paddingBottom: 24 } },
     React.createElement('div', null,
       React.createElement('h2', { style: { marginBottom: 6 } }, 'Чаты (chat-organizer)'),
       React.createElement('p', { style: { margin: 0, opacity: .75 } },
-        'Temp-чаты без папки и сортировка по приоритету. Изменения применяются без перезапуска.'),
+        'Temp-чаты без папки и сортировка по приоритету. Локальные настройки применяются сразу.'),
     ),
     React.createElement('section', { style: { display: 'grid', gap: 12, padding: 16, border: '1px solid var(--dsw-border, rgba(127,127,127,.28))', borderRadius: 12 } },
       React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-        React.createElement('input', { type: 'checkbox', checked: state.priorityOrder, onChange: (e) => change('priorityOrder', e.target.checked) }),
+        React.createElement('input', {
+          type: 'checkbox', checked: state.priorityOrder,
+          disabled: state.sortingEnabled === false,
+          title: state.sortingEnabled === false ? 'disabled из-за sorting.enabled=false на сервере' : undefined,
+          onChange: (e) => store.set({ priorityOrder: e.target.checked }),
+        }),
         'Сортировка «по приоритету» (группы Pinned/High + даты)'),
       React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-        React.createElement('input', { type: 'checkbox', checked: state.warnOnCreate, onChange: (e) => change('warnOnCreate', e.target.checked) }),
+        React.createElement('input', { type: 'checkbox', checked: state.warnOnCreate, onChange: (e) => store.set({ warnOnCreate: e.target.checked }) }),
         'Предупреждать о рисках при создании temp-чата'),
       React.createElement('label', { style: { display: 'grid', gap: 4 } },
-        React.createElement('span', null, 'Корень папок для temp-чатов (пусто = %TEMP%\\dsh-temp-chats)'),
+        React.createElement('span', null, 'Корень папок для temp-чатов (пусто = системный %TEMP%\\dsh-temp-chats)'),
         React.createElement('input', {
           type: 'text',
-          value: state.tempRoot,
+          value: draftValue,
           placeholder: 'C:\\Temp\\dsh-chats',
           style: { padding: '8px 10px', borderRadius: 8, border: '1px solid var(--dsw-border, rgba(127,127,127,.35))', color: 'inherit', background: 'var(--dsw-input-background, transparent)' },
-          onChange: (e) => change('tempRoot', e.target.value),
+          onChange: (e) => setDraft(e.target.value),
         }),
       ),
+      React.createElement('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
+        React.createElement('button', {
+          type: 'button',
+          disabled: snapshot.status !== 'ready' || !snapshot.writable || busy || draft === undefined,
+          onClick: saveTempRoot,
+          style: { padding: '8px 14px', borderRadius: 8, border: '1px solid var(--dsw-border, rgba(127,127,127,.35))', color: 'inherit', background: 'var(--dsw-surface, rgba(127,127,127,.08))', cursor: 'pointer', fontWeight: 600 },
+        }, 'Сохранить корень'),
+        saveStatus && React.createElement('small', { style: { opacity: .8 } }, saveStatus),
+      ),
+      resolved && React.createElement('small', { style: { opacity: .7, wordBreak: 'break-all' } },
+        `Фактический путь сейчас: ${resolved}`),
       snapshot.status !== 'ready' && React.createElement('small', { style: { opacity: .7 } },
         snapshot.status === 'unavailable' ? 'Серверные настройки недоступны для этого подключения.' : 'Загрузка серверных настроек…'),
     ),

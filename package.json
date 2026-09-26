@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-chat-organizer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Temp chats without project folder (adhoc, temp cwd) and priority sorting with date grouping for the DeepSeek Harness sidebar",
   "license": "MIT",
   "type": "module",
@@ -29,12 +29,11 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-commands",
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-chat",
         "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-api-workspace-controller",
         "@deepseek-ai/dsh-api-session-controller"
       ]
     }

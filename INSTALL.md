@@ -14,7 +14,7 @@ DeepSeek Harness. занимает ~5 минут. Если что-то пада�
 
   Подходящие версии: `0.1.5-rc.1` или `0.1.5-rc.2`.
 
-- Установлен Node.js 20+ и pnpm (`npm i -g pnpm@9`, если `pnpm --version`
+- Установлен Node.js 20+ и pnpm (`npm i -g pnpm@10`, если `pnpm --version`
   не отвечает).
 
 ## Шаг 1. Получите архив плагина
@@ -83,7 +83,8 @@ dsh --profile chat-organizer-test --port 3099
 
 - **Сортировка «по приоритету»** — тот же чекбокс, что в сайдбаре.
 - **Предупреждать о рисках** — тост при создании temp-чата.
-- **Корень temp-папок** — свой путь вместо системного %TEMP%.
+- **Корень temp-папок** — свой абсолютный путь без %-переменных вместо
+  системного temp; кнопка «Сохранить корень» + превью фактического пути.
 
 `cordis.patch.yml` профиля — базовые значения, если DSH не запускается
 (см. `cordis.patch.yml` в архиве плагина с комментариями).
@@ -94,5 +95,6 @@ dsh --profile chat-organizer-test --port 3099
 dsh plugin --profile web remove -w dsh-plugin-chat-organizer
 ```
 
-Затем перезапустите DSH. Данные плагина: `%USERPROFILE%\.dsh\plugins\dsh-plugin-chat-organizer\`
-и запись `dsh-plugin-chat-organizer.state.v1` в localStorage браузера — можно удалить вручную.
+Затем перезапустите DSH. Данные плагина — только запись
+`dsh-plugin-chat-organizer.state.v1` в localStorage браузера (приоритеты и
+метки temp) плюс сами temp-папки в системном temp; можно удалить вручную.
