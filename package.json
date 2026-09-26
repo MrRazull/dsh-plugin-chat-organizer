@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-chat-organizer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Temp chats without project folder (adhoc, temp cwd) and priority sorting with date grouping for the DeepSeek Harness sidebar",
   "license": "MIT",
   "type": "module",

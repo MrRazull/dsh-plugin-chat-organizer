@@ -22,6 +22,6 @@ export interface Config {
 
 export const Config: Config;
 
-export function resolveTempRoot(configured: string): string;
+export function resolveTempRoot(configured: string | undefined): string;
 
 export function apply(ctx: Context, rawConfig?: Partial<Config>): void;
