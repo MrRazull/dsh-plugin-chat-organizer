@@ -89,10 +89,9 @@ test('dateBucketOf: Infinity и отрицательные числа → earlie
 
 // ---------- 4. isTempCwd: edge-ветки ----------
 
-test('isTempCwd: голое имя dsh-temp-chats (без слэшей) — детектится?', () => {
-  // regex (^|/)dsh-temp-chats(/|$) МАТЧИТ путь, целиком равный имени папки:
-  // (^)dsh-temp-chats($) → true. Фиксируем текущее поведение: голое относительное
-  // имя «dsh-temp-chats» считается temp-чатом (возможный overmatch, см. отчёт).
+test('isTempCwd: fallback без resolved root распознаёт сегмент dsh-temp-chats', () => {
+  // До загрузки Settings абсолютный server root неизвестен, поэтому остаётся
+  // запасная проверка имени папки, включая путь из одного сегмента.
   assert.equal(isTempCwd('dsh-temp-chats'), true);
 });
 
@@ -133,141 +132,88 @@ test('validAbsoluteTempRoot: UNC и граничные Windows-пути', () => 
   assert.equal(validAbsoluteTempRoot(0, fb), fb);
 });
 
-test('validAbsoluteTempRoot vs resolveTempRoot: консистентность решений', () => {
+test('resolveTempRoot validates absolute paths for the server OS', () => {
   const fb = '/fallback';
   const serverFb = path.join(tmpdir(), 'dsh-temp-chats');
-  // Оба должны либо принимать, либо оба фолбечить.
-  const checked = [
-    'D:\\scratch', '/var/tmp/x', '%TEMP%\\x', 'relative/path', 'C:',
-  ];
-  for (const c of checked) {
-    assert.equal(
-      validAbsoluteTempRoot(c, fb) === fb,
-      resolveTempRoot(c) === serverFb,
-      `расхождение веток для: ${c}`,
-    );
-  }
-  // «\\rel» — клиент приемлет сырым, сервер делает path.resolve
-  // (привязка к cwd процесса). Фиксируем расхождение (см. отчёт, потенциальный баг).
-  assert.equal(validAbsoluteTempRoot('\\rel', fb), '\\rel');
+  assert.equal(resolveTempRoot('D:\\scratch') === serverFb, process.platform !== 'win32');
+  assert.notEqual(resolveTempRoot('/var/tmp/x'), serverFb);
+  for (const c of ['%TEMP%\\x', 'relative/path', 'C:']) assert.equal(resolveTempRoot(c), serverFb);
+  // The UI helper recognizes path syntax; the server still applies its own OS rules.
+  assert.equal(validAbsoluteTempRoot('D:\\scratch', fb), 'D:\\scratch');
 });
 
 // ---------- 6. resolveTempRoot: ещё ветки ----------
 
 test('resolveTempRoot: UNC и backslash-only', () => {
-  // '\\rel' — startsWith('\\') → path.resolve → привязка к cwd процесса
+  // Rooted Windows-only values are rejected on POSIX and resolved on Windows.
   const resolved = resolveTempRoot('\\rel');
   assert.ok(path.isAbsolute(resolved));
   assert.equal(resolveTempRoot('C:'), path.join(tmpdir(), 'dsh-temp-chats')); // буква без слэша — fallback
   assert.equal(resolveTempRoot(123), path.join(tmpdir(), 'dsh-temp-chats')); // не строка
 });
 
-// ---------- 7. Серверный конфиг-контракт (симуляция setSource-геттера) ----------
-// РЕПЛИКА логики apply()/lib/index.js: buildConfigSource(get, config).
-// Для тестируемости предлагается рефакторинг (см. отчёт) — вынести эту чистую
-// функцию из apply(). Пока проверяем реплику, идентичную lib/index.js (строки 93-106).
+// ---------- 7. Клиентские сторы: volatile не пишет localStorage ----------
 
-function buildConfigSource(get, config) {
-  return () => {
-    const current = (typeof get === 'function' ? get() : undefined) ?? {};
-    return {
-      tempChat: {
-        enabled: current.tempChat?.enabled ?? config.tempChat.enabled,
-        tempRoot: current.tempChat?.tempRoot ?? config.tempChat.tempRoot,
-        warnOnCreate: current.tempChat?.warnOnCreate ?? config.tempChat.warnOnCreate,
-        resolvedTempRoot: resolveTempRoot(current.tempChat?.tempRoot ?? config.tempChat.tempRoot),
-      },
-      sorting: {
-        enabled: current.sorting?.enabled ?? config.sorting.enabled,
-      },
-    };
-  };
-}
+const LOCAL_STATE_KEY = 'dsh-plugin-chat-organizer.state.v1';
+let clientImportId = 0;
 
-const baseConfig = {
-  tempChat: { enabled: true, tempRoot: '', warnOnCreate: true },
-  sorting: { enabled: true },
-};
-
-test('buildConfigSource: геттер разворачивается на каждый вызов (не замерзает)', () => {
-  let settingsValue = { tempChat: { enabled: false, tempRoot: 'D:\\scratch', warnOnCreate: false }, sorting: { enabled: false } };
-  const source = buildConfigSource(() => settingsValue, baseConfig);
-  const snap1 = source();
-  assert.equal(snap1.tempChat.tempRoot, 'D:\\scratch');
-  assert.equal(snap1.tempChat.resolvedTempRoot, 'D:\\scratch');
-  assert.equal(snap1.tempChat.warnOnCreate, false);
-  assert.equal(snap1.tempChat.enabled, false);
-  // сеттингс обновился → снапшот тоже (геттер, не значение)
-  settingsValue = { tempChat: { enabled: true, tempRoot: '%TEMP%\\x', warnOnCreate: true }, sorting: { enabled: true } };
-  const snap2 = source();
-  assert.equal(snap2.tempChat.tempRoot, '%TEMP%\\x');
-  assert.equal(snap2.tempChat.resolvedTempRoot, path.join(tmpdir(), 'dsh-temp-chats')); // %-фолбэк
-});
-
-test('buildConfigSource: get() === undefined (секция сброшена) → базовые значения', () => {
-  const source = buildConfigSource(() => undefined, baseConfig);
-  const snap = source();
-  assert.equal(snap.tempChat.enabled, true);
-  assert.equal(snap.tempChat.tempRoot, '');
-  assert.equal(snap.tempChat.warnOnCreate, true);
-  assert.equal(snap.tempChat.resolvedTempRoot, path.join(tmpdir(), 'dsh-temp-chats'));
-  assert.equal(snap.sorting.enabled, true);
-});
-
-test('buildConfigSource: get — не функция → базовые значения', () => {
-  const source = buildConfigSource('junk', baseConfig);
-  assert.equal(source().tempChat.enabled, true);
-});
-
-test('buildConfigSource: частичный снапшот → пофиговое слияние ?? базовых', () => {
-  const source = buildConfigSource(() => ({ tempChat: { tempRoot: '/var/t' }, sorting: {} }), baseConfig);
-  const snap = source();
-  assert.equal(snap.tempChat.tempRoot, '/var/t');
-  assert.equal(snap.tempChat.enabled, true); // отсутствует → базовый
-  assert.equal(snap.tempChat.warnOnCreate, true);
-  assert.equal(snap.sorting.enabled, true);
-});
-
-// РЕПЛИКА refreshConfig (lib/index.js, строки 70-81): копирует ТОЛЬКО редактируемые
-// поля; resolvedTempRoot не попадает в config.tempChat (иначе — зацикливание).
-function applyRefresh(config, configSource) {
-  const next = configSource();
-  Object.assign(config.tempChat, {
-    enabled: next.tempChat.enabled,
-    tempRoot: next.tempChat.tempRoot,
-    warnOnCreate: next.tempChat.warnOnCreate,
-  });
-  Object.assign(config.sorting, next.sorting);
-}
-
-test('refreshConfig: копирует редактируемые поля, resolvedTempRoot — нет', () => {
-  const config = { tempChat: { enabled: true, tempRoot: '', warnOnCreate: true }, sorting: { enabled: true } };
-  const source = buildConfigSource(() => ({
-    tempChat: { enabled: false, tempRoot: 'D:\\scratch', warnOnCreate: false, resolvedTempRoot: 'D:\\scratch' },
-    sorting: { enabled: false },
-  }), config);
-  applyRefresh(config, source);
-  assert.deepEqual(config.tempChat, { enabled: false, tempRoot: 'D:\\scratch', warnOnCreate: false });
-  assert.equal('resolvedTempRoot' in config.tempChat, false); // ключ контрактный
-  assert.deepEqual(config.sorting, { enabled: false });
-});
-
-// ---------- 8. Клиентские сторы: volatile не пишет localStorage ----------
-
-function makeMemoryStorage() {
+function makeMemoryStorage(initialState) {
   const map = new Map();
+  if (initialState !== undefined) {
+    map.set(LOCAL_STATE_KEY, typeof initialState === 'string' ? initialState : JSON.stringify(initialState));
+  }
   return {
     getItem: (k) => (map.has(k) ? map.get(k) : null),
     setItem: (k, v) => { map.set(k, String(v)); },
     removeItem: (k) => { map.delete(k); },
-    _dump: () => { const raw = map.get('dsh-plugin-chat-organizer.state.v1'); return raw ? JSON.parse(raw) : null; },
+    _dump: () => { const raw = map.get(LOCAL_STATE_KEY); return raw ? JSON.parse(raw) : null; },
   };
 }
 
 async function loadClient(storage) {
   globalThis.window = { localStorage: storage };
-  return import('../src/client.js');
+  const moduleUrl = new URL('../src/client.js', import.meta.url);
+  moduleUrl.searchParams.set('test-import', String(++clientImportId));
+  return import(moduleUrl.href);
 }
+
+test('client: malformed nested records from initial localStorage are discarded safely', async () => {
+  const priorities = {
+    valid: { level: 'pinned', priority: 2, updatedAt: 123 },
+    nullRecord: null,
+    primitiveRecord: 4,
+    arrayRecord: [{ level: 'high' }],
+    badLevel: { level: 'constructor', priority: 2, updatedAt: 123 },
+    badLegacyPriority: { priority: 9, updatedAt: 123 },
+  };
+  Object.defineProperty(priorities, '__proto__', {
+    enumerable: true,
+    value: { level: 'high', priority: 1, updatedAt: 123 },
+  });
+  const tempMarks = {
+    valid: { tempPath: '/tmp/valid', createdAt: Date.now() },
+    nullRecord: null,
+    primitiveRecord: 'bad',
+    invalidTimestamp: { tempPath: '/tmp/bad', createdAt: 'yesterday' },
+    missingPath: { createdAt: Date.now() },
+  };
+  Object.defineProperty(tempMarks, '__proto__', {
+    enumerable: true,
+    value: { tempPath: '/tmp/bad', createdAt: 'not-a-time' },
+  });
+  const storage = makeMemoryStorage({ priorities, tempMarks, priorityOrder: true });
+  const client = await loadClient(storage);
+
+  // The first state mutation writes the state loaded above back to actual
+  // localStorage, so this checks sanitization during module initialization.
+  client.setPriority('new', 'high');
+  const stored = storage._dump();
+  assert.deepEqual(Object.keys(stored.priorities).sort(), ['__proto__', 'new', 'valid']);
+  assert.deepEqual(Object.keys(stored.tempMarks), ['valid']);
+  assert.equal(stored.priorities.valid.level, 'pinned');
+  assert.equal(stored.priorities.__proto__.level, 'high');
+  assert.equal(stored.tempMarks.valid.tempPath, '/tmp/valid');
+});
 
 test('client: createTempChat без настроек честно отказывает (root не загружен)', async () => {
   const storage = makeMemoryStorage();
@@ -309,26 +255,28 @@ test('client: volatile-стор (status) не пишет в localStorage, persis
   const created = [];
   const id = await client.createTempChat({ create: async ({ cwd }) => { created.push(cwd); return 's-temp-1'; }, open: async () => {} });
   assert.equal(id, 's-temp-1');
-  assert.ok(created[0].startsWith('D:/resolved-root/'), `cwd из resolvedTempRoot: ${created[0]}`);
+  assert.ok(created[0].startsWith('D:\\resolved-root/'), `cwd из resolvedTempRoot: ${created[0]}`);
   // persist-стор записался и содержит temp-метку…
   const dump = storage._dump();
   assert.ok(dump, 'persisted-стор должен был записаться');
   assert.ok(dump.tempMarks['s-temp-1'], 'temp-метка должна попасть в localStorage');
+  assert.equal('tempRootResolved' in dump, false, 'серверный resolvedTempRoot остаётся volatile');
+  assert.equal('warnOnCreate' in dump, false, 'серверная настройка предупреждения не дублируется в localStorage');
   // …а volatile-поля (text/at статуса) — нет
   assert.ok(!('text' in dump), 'volatile-состояние (status text) НЕ должно попадать в localStorage');
   assert.ok(!('at' in dump), 'volatile-состояние (status at) НЕ должно попадать в localStorage');
 });
 
-test('client: syncFromSettings переносит resolvedTempRoot → createTempChat строит cwd из него', async () => {
+test('client: settings subscription обновляет root для новых чатов и не персистит серверные поля', async () => {
   const storage = makeMemoryStorage();
   const client = await loadClient(storage);
-  // Симуляция settingsBackend: через клиентский apply(ctx) с фейковым settingsScope.
   const listeners = [];
+  let snapshot = { status: 'ready', value: {
+    tempChat: { enabled: true, tempRoot: 'D:\\first', warnOnCreate: false, resolvedTempRoot: 'D:\\first' },
+    sorting: { enabled: true },
+  }, revision: 1, writable: true };
   const settings = {
-    getSnapshot: () => ({ status: 'ready', value: {
-      tempChat: { enabled: true, tempRoot: '', warnOnCreate: false, resolvedTempRoot: 'D:\\resolved-root' },
-      sorting: { enabled: true },
-    } }),
+    getSnapshot: () => snapshot,
     subscribe: (fn) => { listeners.push(fn); return () => {}; },
   };
   const fakeCtx = {
@@ -343,13 +291,195 @@ test('client: syncFromSettings переносит resolvedTempRoot → createTem
     logger: { warn: () => {}, error: () => {} },
   };
   client.apply(fakeCtx);
-  const created = [];
-  const id = await client.createTempChat({ create: async ({ cwd }) => { created.push(cwd); return 's2'; }, open: async () => {} });
+  const createdBeforeChange = [];
+  const firstId = await client.createTempChat({ create: async ({ cwd }) => { createdBeforeChange.push(cwd); return 's-first'; }, open: async () => {} });
+  assert.equal(firstId, 's-first');
+  assert.ok(createdBeforeChange[0].startsWith('D:\\first/'), `cwd из первого серверного snapshot: ${createdBeforeChange[0]}`);
+
+  snapshot = { status: 'ready', value: {
+    tempChat: { enabled: true, tempRoot: 'E:\\second', warnOnCreate: true, resolvedTempRoot: 'E:\\second' },
+    sorting: { enabled: true },
+  }, revision: 2, writable: true };
+  listeners.forEach((listener) => listener());
+  const createdAfterChange = [];
+  const id = await client.createTempChat({ create: async ({ cwd }) => { createdAfterChange.push(cwd); return 's2'; }, open: async () => {} });
   assert.equal(id, 's2');
-  assert.ok(created[0].startsWith('D:/resolved-root/'), `cwd из resolvedTempRoot: ${created[0]}`);
-  // warnOnCreate синкается в persist-стор (видно в дампе)
+  assert.ok(createdAfterChange[0].startsWith('E:\\second/'), `новый cwd из обновлённого server snapshot: ${createdAfterChange[0]}`);
   const dump = storage._dump();
-  assert.equal(dump.warnOnCreate, false, 'syncFromSettings должен синкать warnOnCreate');
+  assert.equal('tempRootResolved' in dump, false);
+  assert.equal('warnOnCreate' in dump, false);
+});
+
+test('client: preserves POSIX backslashes in server-resolved temp roots', async () => {
+  const storage = makeMemoryStorage();
+  const client = await makeReadyClient(storage, {
+    tempChat: { resolvedTempRoot: '/tmp/chats\\with-backslash/' },
+  });
+  const created = [];
+  const id = await client.createTempChat({
+    create: async ({ cwd }) => { created.push(cwd); return 'posix-path'; },
+    open: async () => {},
+  });
+  assert.equal(id, 'posix-path');
+  assert.ok(created[0].startsWith('/tmp/chats\\with-backslash/'), `backslash remains a filename character: ${created[0]}`);
+});
+
+test('client: ignores stale local server gates while settings are unavailable', async () => {
+  const storage = makeMemoryStorage({
+    priorityOrder: true,
+    tempEnabled: false,
+    sortingEnabled: false,
+  });
+  const client = await loadClient(storage);
+  const registrations = new Map();
+  const commands = new Map();
+  const settings = {
+    getSnapshot: () => ({ status: 'unavailable' }),
+    subscribe: () => () => {},
+  };
+  const scope = {
+    settingsScope: { bind: () => settings },
+    slots: {
+      inject: (_name, register) => register(),
+      register: (options, render) => {
+        registrations.set(options.id, { options, render });
+        return () => registrations.delete(options.id);
+      },
+    },
+    sessions: {},
+    workspaces: {},
+    commandUi: {
+      register: (options) => {
+        commands.set(options.name, options);
+        return () => commands.delete(options.name);
+      },
+    },
+    effect: (run) => run(),
+  };
+  client.apply({ inject: (_names, register) => register(scope) });
+
+  assert.equal(commands.get('temp').available(), true, 'stale tempEnabled=false must not gate the command');
+  assert.equal(registrations.has('chat-organizer-browser'), true, 'stale sortingEnabled=false must not gate sorting');
+
+  client.setPriority('s1', 'high');
+  const stored = storage._dump();
+  assert.equal('tempEnabled' in stored, false);
+  assert.equal('sortingEnabled' in stored, false);
+});
+
+test('client: priority rows are native buttons with keyboard context menus', async () => {
+  const client = await loadClient(makeMemoryStorage());
+  const opened = [];
+  const menus = [];
+  const element = client.SessionRow({
+    row: { id: 'fork-1', title: 'Forked chat' },
+    current: 'fork-1',
+    onOpen: (id) => opened.push(id),
+    onMenu: (event, row) => menus.push({ event, row }),
+  });
+
+  assert.equal(element.type, 'button');
+  assert.equal(element.props.type, 'button');
+  assert.equal(element.props.role, undefined, 'buttons use native list semantics instead of claiming a treeitem role');
+  assert.equal(element.props['aria-current'], 'page');
+  for (const key of ['Enter', ' ']) {
+    let prevented = false;
+    element.props.onKeyDown({ key, preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, false, 'native button activation is left to the browser');
+  }
+  assert.deepEqual(opened, []);
+  element.props.onClick();
+  assert.deepEqual(opened, ['fork-1']);
+
+  let prevented = false;
+  let stopped = false;
+  const keyEvent = {
+    key: 'F10',
+    shiftKey: true,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  };
+  element.props.onKeyDown(keyEvent);
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(menus[0].event, keyEvent);
+  assert.equal(menus[0].row.id, 'fork-1');
+});
+
+test('client: fork id survives best-effort title rename failure', async () => {
+  const client = await loadClient(makeMemoryStorage());
+  const forkOptions = [];
+  const opened = [];
+  const renameCalls = [];
+  const statuses = [];
+  const sessions = {
+    fork: async (options) => {
+      forkOptions.push(options);
+      return 'fork-1';
+    },
+    binding: (id) => id === 'fork-1' ? { session: {
+      rename: async (title) => {
+        renameCalls.push(title);
+        return { ok: false, error: { message: 'rename rejected' } };
+      },
+    } } : undefined,
+  };
+
+  const childId = await client.forkSessionSafely(
+    sessions,
+    { id: 'source-1', title: 'Chat (2)' },
+    async (id) => { opened.push(id); return true; },
+    (message) => statuses.push(message),
+  );
+
+  assert.equal(childId, 'fork-1');
+  assert.deepEqual(forkOptions, [{ sessionId: 'source-1' }], 'fork must not ask host to rename before returning its id');
+  assert.deepEqual(opened, ['fork-1']);
+  assert.deepEqual(renameCalls, ['Chat (3)']);
+  assert.match(statuses[0], /создан и открыт, но переименование не удалось: rename rejected/);
+});
+
+test('client: priority toggle остаётся в footer, когда single-slot browser отключён', async () => {
+  const storage = makeMemoryStorage();
+  const client = await loadClient(storage);
+  client.setPriorityOrder(false);
+  const registrations = new Map();
+  const snapshot = { status: 'ready', value: {
+    tempChat: { enabled: true, resolvedTempRoot: '/tmp/dsh-temp-chats', warnOnCreate: true },
+    sorting: { enabled: true },
+  }, revision: 1, writable: true };
+  const settings = { getSnapshot: () => snapshot, subscribe: () => () => {} };
+  const scope = {
+    settingsScope: { bind: () => settings },
+    slots: {
+      inject: (_name, register) => register(),
+      register: (options, render) => {
+        registrations.set(options.id, { options, render });
+        return () => registrations.delete(options.id);
+      },
+    },
+    sessions: {},
+    workspaces: {},
+    commandUi: { register: () => () => {} },
+    effect: () => () => {},
+  };
+  client.apply({ inject: (_names, register) => register(scope) });
+
+  assert.equal(registrations.has('chat-organizer-actions'), true);
+  assert.equal(registrations.has('chat-organizer-browser'), false);
+  const footer = registrations.get('chat-organizer-actions').render({ wide: false });
+  assert.equal(footer.type.name, 'FooterActions');
+  const footerContent = footer.type(footer.props);
+  assert.equal(footerContent.props.style.flexDirection, 'column');
+  assert.equal(footerContent.props.style.width, 36);
+  assert.deepEqual(footerContent.props.children.map((child) => child.type.name), ['TempChatButton', 'PriorityToggle']);
+
+  client.setPriorityOrder(true);
+  assert.equal(registrations.has('chat-organizer-browser'), true);
+  assert.equal(registrations.get('chat-organizer-browser').options.priority, -1);
+  client.setPriorityOrder(false);
+  assert.equal(registrations.has('chat-organizer-browser'), false);
+  assert.equal(registrations.has('chat-organizer-actions'), true);
 });
 
 test('client: setPriority пишет persist-стор (localStorage) и удаляет normal', async () => {

@@ -8,18 +8,23 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // ровно тот же код, который грузится в браузер (единственная реализация).
 let purity = await readFile(path.join(root, 'src', 'purity.js'), 'utf8');
 purity = purity
+  .replace(/export async function /g, 'async function ')
   .replace(/export const /g, 'const ')
   .replace(/export function /g, 'function ');
 
 let source = await readFile(path.join(root, 'src', 'client.js'), 'utf8');
 for (const replacement of [
   ["import React from 'react';", "const React = require('react');"],
+  ["import {\n  emptyPriorityListMessage,\n  filterVisibleSessions,\n  finishTempRootDraftSave,\n  mutateAndConfirm,\n  PRIORITY_LEVELS,\n  pruneSessionMetadata,\n} from './purity.js';", ''],
   ['export const inject =', 'const inject ='],
   ['export async function createTempChat(', 'async function createTempChat('],
   ['export function useStore(', 'function useStore('],
   ['export function useSessions(', 'function useSessions('],
   ['export function useWorkspaces(', 'function useWorkspaces('],
   ['export function setPriority(', 'function setPriority('],
+  ['export function setPriorityOrder(', 'function setPriorityOrder('],
+  ['export function SessionRow(', 'function SessionRow('],
+  ['export async function forkSessionSafely(', 'async function forkSessionSafely('],
   ['export function PriorityBrowser(', 'function PriorityBrowser('],
   ['export function apply(ctx)', 'function apply(ctx)'],
 ]) {

@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type z from '@deepseek-ai/schemastery';
 
 export const name: string;
 export const SETTINGS_NAMESPACE: string;
@@ -8,7 +9,7 @@ export interface TempChatConfig {
   tempRoot: string;
   warnOnCreate: boolean;
   /** Read-only: absolute temp root resolved by the server. */
-  resolvedTempRoot: string;
+  readonly resolvedTempRoot: string;
 }
 
 export interface SortingConfig {
@@ -20,8 +21,19 @@ export interface Config {
   sorting: SortingConfig;
 }
 
-export const Config: Config;
+/** Editable shape accepted from cordis.patch.yml; derived root is server-owned. */
+export interface ConfigInput {
+  tempChat?: {
+    enabled?: boolean;
+    tempRoot?: string;
+    warnOnCreate?: boolean;
+  } | null;
+  sorting?: Partial<SortingConfig> | null;
+}
 
-export function resolveTempRoot(configured: string | undefined): string;
+/** Runtime Schemastery validator, not a configuration object. */
+export const Config: z<ConfigInput, Config>;
 
-export function apply(ctx: Context, rawConfig?: Partial<Config>): void;
+export function resolveTempRoot(configured: unknown): string;
+
+export function apply(ctx: Context, rawConfig?: ConfigInput): void;
