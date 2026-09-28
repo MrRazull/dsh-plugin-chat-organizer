@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-chat-organizer",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Temp chats without project folder (adhoc, temp cwd) and priority sorting with date grouping for the DeepSeek Harness sidebar",
   "license": "MIT",
   "type": "module",
@@ -16,6 +16,7 @@
   },
   "files": [
     "lib",
+    "scripts/compat.mjs",
     "cordis.patch.yml",
     "INSTALL.md",
     "INSTALL-LLM.md",
@@ -40,6 +41,9 @@
   },
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
+    "compat:check": "node scripts/compat.mjs check",
+    "compat:apply": "node scripts/compat.mjs apply",
+    "compat:restore": "node scripts/compat.mjs restore",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

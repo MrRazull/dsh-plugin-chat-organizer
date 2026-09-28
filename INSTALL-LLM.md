@@ -36,6 +36,16 @@ INSTALL-LLM.md». Агенту нужны права на запуск кома�
    `dsh plugin --profile <profile> add -w ~/.dsh/packages/dsh-plugin-chat-organizer-<version>.tgz`.
    Флаг `-w` обязателен (профиль — pnpm workspace).
 
+   Для версии плагина 0.2.7 перед запуском DSH останови все его процессы и из
+   корня исходников или распакованного архива плагина выполни
+   `node scripts/compat.mjs apply`, затем `node scripts/compat.mjs check`.
+   Это требуется для `@deepseek-ai/dsh-client-ui-conversation@0.1.5-rc.2`:
+   выбранная temp-сессия без workspace иначе может показать «Choose workspace»
+   и заблокированный composer. Скрипт сверяет версию и точный фрагмент, создаёт
+   соседний backup и не меняет реестр workspace. Если проверка завершилась
+   ошибкой из-за версии или bundle, не исправляй host вручную — сообщи
+   пользователю о неподдержанной версии и не заявляй, что temp composer исправлен.
+
 6. **Проверь компоновку.** `dsh --profile <profile> --dump-config` — в выводе должен быть
    блок `chat-organizer` с `name: dsh-plugin-chat-organizer`. Если его нет — установка
    не применилась, остановись.
