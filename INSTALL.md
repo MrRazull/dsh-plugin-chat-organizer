@@ -1,8 +1,6 @@
-# Установка dsh-plugin-chat-organizer (для человека)
+# Установка Chat Organizer
 
-Пошаговая установка плагина temp-чатов и приоритетной сортировки в
-DeepSeek Harness. занимает ~5 минут. Если что-то падает — см. «Диагностика»
-в README.md.
+Для примеров ниже нужен профиль `web`. Если вы используете другой профиль, замените его имя в командах. Команды для Windows рассчитаны на командную строку **cmd.exe**.
 
 ## Шаг 0. Проверьте окружение
 
@@ -19,13 +17,12 @@ DeepSeek Harness. занимает ~5 минут. Если что-то пада�
 
 ## Шаг 1. Получите архив плагина
 
-Скачайте `dsh-plugin-chat-organizer-<version>.tgz` из репозитория
-(раздел Releases) — или соберите из исходников:
+[Скачайте dsh-plugin-chat-organizer-0.2.7.tgz](https://github.com/MrRazull/dsh-plugin-chat-organizer/releases/download/v0.2.7/dsh-plugin-chat-organizer-0.2.7.tgz) и откройте командную строку в папке с архивом. Если пакет уже скачан, переходите к шагу 2. Для сборки этой же версии из исходников выполните следующие команды.
 
 ```text
-git clone <repo-url> dsh-plugin-chat-organizer
+git clone --branch v0.2.7 --depth 1 https://github.com/MrRazull/dsh-plugin-chat-organizer.git
 cd dsh-plugin-chat-organizer
-npm install --legacy-peer-deps
+npm ci --legacy-peer-deps
 npm run build:client
 npm pack
 ```
@@ -33,7 +30,8 @@ npm pack
 ## Шаг 2. Скопируйте архив в хранилище пакетов DSH
 
 ```text
-copy dsh-plugin-chat-organizer-<version>.tgz %USERPROFILE%\.dsh\packages\
+if not exist "%USERPROFILE%\.dsh\packages" mkdir "%USERPROFILE%\.dsh\packages"
+copy "dsh-plugin-chat-organizer-0.2.7.tgz" "%USERPROFILE%\.dsh\packages\"
 ```
 
 Это важно: устанавливать по пути с пробелами или спецсимволами (`+`, `&`)
@@ -41,33 +39,32 @@ npm-установщик DSH не любит. `%USERPROFILE%\.dsh\packages` — 
 
 ## Шаг 3. Установите плагин в профиль
 
-Для рабочего профиля `web`:
-
-```text
-dsh plugin --profile web add -w "%USERPROFILE%\.dsh\packages\dsh-plugin-chat-organizer-<version>.tgz"
-```
-
-Флаг `-w` нужен, потому что профиль DSH — pnpm-workspace.
-
-Перед установкой в рабочий профиль рекомендуется сделать резервную копию:
+Если файлы настроек уже есть, сначала сделайте резервную копию.
 
 ```text
 copy %USERPROFILE%\.dsh\settings.yaml %USERPROFILE%\.dsh\settings.yaml.backup
 copy %USERPROFILE%\.dsh\profiles\web\cordis.patch.yml %USERPROFILE%\.dsh\profiles\web\cordis.patch.yml.backup
 ```
 
+Для рабочего профиля `web`:
+
+```text
+dsh plugin --profile web add -w "%USERPROFILE%\.dsh\packages\dsh-plugin-chat-organizer-0.2.7.tgz"
+```
+
+Флаг `-w` нужен, потому что профиль DSH — pnpm-workspace.
+
 Для безопасной проверки можно сначала поставить в отдельный профиль:
 
 ```text
 dsh --profile chat-organizer-test --from-default-profile web
-dsh plugin --profile chat-organizer-test add -w "%USERPROFILE%\.dsh\packages\dsh-plugin-chat-organizer-<version>.tgz"
+dsh plugin --profile chat-organizer-test add -w "%USERPROFILE%\.dsh\packages\dsh-plugin-chat-organizer-0.2.7.tgz"
 dsh --profile chat-organizer-test --port 3099
 ```
 
 ## Шаг 4. Подготовьте совместимость temp composer
 
-Перед первым запуском версии 0.2.7 примените совместимость composer для
-`@deepseek-ai/dsh-client-ui-conversation@0.1.5-rc.2`. В архиве релиза скрипт
+Этот шаг нужен **только** для `@deepseek-ai/dsh-client-ui-conversation@0.1.5-rc.2`. Для другой версии перейдите к шагу 5. В архиве релиза скрипт
 находится в `package/scripts/compat.mjs`: распакуйте архив, перейдите в каталог
 `package`, полностью закройте DSH, затем выполните:
 
@@ -82,7 +79,7 @@ node scripts/compat.mjs check
 изменений — не продолжайте с ручной заменой кода. Откат: при закрытом DSH
 выполните `node scripts/compat.mjs restore`, затем перезапустите DSH.
 
-## Шаг 5. Перезапустите DSH и reload браузера
+## Шаг 5. Перезапустите DSH и обновите страницу
 
 Полностью закройте DSH (все процессы) и запустите заново. В браузере:
 `Ctrl+F5` (очистка кэша страницы).
@@ -92,7 +89,7 @@ node scripts/compat.mjs check
 1. В сайдбаре внизу появилась кнопка **«+ Temp-чат»**.
 2. Команда `/temp` в поле ввода создаёт temp-чат.
 3. `Settings → Чаты` открывается и показывает настройки.
-4. чекбокс «Сортировка "по приоритету"» в футере сайдбара переключает вид списка;
+4. Чекбокс «Сортировка "по приоритету"» в футере сайдбара переключает вид списка;
    строки — обычные кнопки в списках: Tab переводит по ним фокус, Enter/Space
    открывают чат, правый клик или Shift+F10 открывают меню приоритета и действий.
    При первой загрузке списка вместо
